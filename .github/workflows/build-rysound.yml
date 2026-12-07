@@ -1,5 +1,5 @@
 
-name: Build RySound Android App and Module
+name: Build RySound Android App and Gen2 Module
 
 on:
   workflow_dispatch:
@@ -13,9 +13,9 @@ permissions:
 
 jobs:
   build:
-    name: Build APK and flashable module
+    name: Build RySound APK and Native DSP Gen2
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -46,7 +46,8 @@ jobs:
           PROJECT_DIR="$(dirname "$PACKAGE_SCRIPT")"
 
           test -f "$PROJECT_DIR/app/build.gradle"
-          test -f "$PROJECT_DIR/build_native_app.sh"
+          test -f "$PROJECT_DIR/native_effect/build_android.sh"
+          test -f "$PROJECT_DIR/native_effect/CMakeLists.txt"
 
           echo "RYSOUND_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
@@ -59,25 +60,70 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK
+      - name: Install Android SDK and NDK
         shell: bash
         run: |
           set -euo pipefail
 
           sdkmanager --install \
             "platforms;android-35" \
-            "build-tools;35.0.0"
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
 
           set +o pipefail
           yes | sdkmanager --licenses
           set -o pipefail
+
+          echo "$ANDROID_HOME/cmake/3.22.1/bin" >> "$GITHUB_PATH"
+
+          NDK_DIR="$ANDROID_HOME/ndk/27.2.12479018"
+
+          test -f "$NDK_DIR/build/cmake/android.toolchain.cmake"
+
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+
+          cmake --version
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build RySound APK
+      - name: Build Native DSP Engine Gen2
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$RYSOUND_PROJECT_DIR"
+
+          echo "Building Android ARM64 and ARMv7 libraries..."
+
+          sh native_effect/build_android.sh
+
+          LIB64="native_effect/build/libsounduniversal.so"
+          LIB32="native_effect/build/libsounduniversal_arm.so"
+
+          test -s "$LIB64"
+          test -s "$LIB32"
+
+          grep -a -q 'RYSOUND_ENGINE_GEN=2' "$LIB64"
+          grep -a -q 'RYSOUND_ENGINE_GEN=2' "$LIB32"
+
+          NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+          "$NDK_BIN/llvm-readelf" -h "$LIB64"
+          "$NDK_BIN/llvm-readelf" -h "$LIB32"
+
+          "$NDK_BIN/llvm-readelf" -h "$LIB64" \
+            | grep -q 'AArch64'
+
+          "$NDK_BIN/llvm-readelf" -h "$LIB32" \
+            | grep -q 'ARM'
+
+          echo "ENGINE GEN2 BUILD SUCCESSFUL"
+
+      - name: Build RySound Android APK
         shell: bash
         run: |
           set -euo pipefail
@@ -86,15 +132,9 @@ jobs:
 
           gradle --no-daemon assembleDebug
 
-          APK_PATH="$(find "$RYSOUND_PROJECT_DIR/app" \
-            -type f -path '*/outputs/apk/*/*.apk' \
-            -print -quit)"
+          APK_PATH="$RYSOUND_PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
 
-          if [ -z "$APK_PATH" ]; then
-            echo "ERROR: APK tidak ditemukan."
-            find "$RYSOUND_PROJECT_DIR/app" -type f -name '*.apk' -print
-            exit 1
-          fi
+          test -s "$APK_PATH"
 
           cp "$APK_PATH" "$RYSOUND_PROJECT_DIR/app/RySound.apk"
 
@@ -110,9 +150,40 @@ jobs:
           test -s "$RYSOUND_PROJECT_DIR/app/RySound.apk"
           test -s "$RYSOUND_PROJECT_DIR/app/app.prop"
 
-          echo "APK BUILD SUCCESSFUL"
+          echo "ANDROID APK BUILD SUCCESSFUL"
 
-      - name: Package RySound module
+      - name: Prepare clean module package
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$RYSOUND_PROJECT_DIR"
+
+          # Preserve the newly built native libraries.
+          test -s native_effect/build/libsounduniversal.so
+          test -s native_effect/build/libsounduniversal_arm.so
+
+          # Remove temporary CMake and Gradle build directories.
+          rm -rf native_effect/build/cmake-arm64-v8a
+          rm -rf native_effect/build/cmake-armeabi-v7a
+          rm -rf app/build
+          rm -rf app/.gradle
+
+          # Verify final package inputs.
+          test -s app/RySound.apk
+          test -s app/app.prop
+          test -s native_effect/build/libsounduniversal.so
+          test -s native_effect/build/libsounduniversal_arm.so
+
+          grep -a -q 'RYSOUND_ENGINE_GEN=2' \
+            native_effect/build/libsounduniversal.so
+
+          grep -a -q 'RYSOUND_ENGINE_GEN=2' \
+            native_effect/build/libsounduniversal_arm.so
+
+          echo "PACKAGE INPUTS VERIFIED"
+
+      - name: Package flashable RySound module
         shell: bash
         run: |
           set -euo pipefail
@@ -121,40 +192,61 @@ jobs:
 
           cd "$RYSOUND_PROJECT_DIR"
 
-          # Keep the APK and metadata, remove temporary build files.
-          test -s app/RySound.apk
-          test -s app/app.prop
-
-          rm -rf app/build app/.gradle
-
-          # Create flashable ZIP.
           bash package_flashable.sh \
-            "$GITHUB_WORKSPACE/output/RySound-Module-test.zip"
+            "$GITHUB_WORKSPACE/output/RySound-Module-Gen2-test.zip"
 
-          # Copy standalone APK and metadata.
           cp app/RySound.apk "$GITHUB_WORKSPACE/output/RySound.apk"
           cp app/app.prop "$GITHUB_WORKSPACE/output/app.prop"
 
-          # Generate SHA256 checksums.
+          cp native_effect/build/libsounduniversal.so \
+            "$GITHUB_WORKSPACE/output/libsounduniversal-arm64.so"
+
+          cp native_effect/build/libsounduniversal_arm.so \
+            "$GITHUB_WORKSPACE/output/libsounduniversal-armv7.so"
+
           sha256sum "$GITHUB_WORKSPACE/output/RySound.apk" \
             > "$GITHUB_WORKSPACE/output/APK-SHA256SUMS"
 
-          sha256sum "$GITHUB_WORKSPACE/output/RySound-Module-test.zip" \
+          sha256sum "$GITHUB_WORKSPACE/output/RySound-Module-Gen2-test.zip" \
             > "$GITHUB_WORKSPACE/output/MODULE-SHA256SUMS"
 
-          # Verify generated files.
-          unzip -tq "$GITHUB_WORKSPACE/output/RySound-Module-test.zip"
+          cat > "$GITHUB_WORKSPACE/output/BUILD-INFO.txt" <<EOF
+          RySound Android Build
+          Engine generation: 2
+          Native ABI: arm64-v8a, armeabi-v7a
+          APK signing: debug
+          Release status: TEST BUILD
+          Device validation: NOT YET VERIFIED
+          DSP runtime validation: NOT YET VERIFIED
+          EOF
 
-          test -s "$GITHUB_WORKSPACE/output/RySound.apk"
-          test -s "$GITHUB_WORKSPACE/output/RySound-Module-test.zip"
+          unzip -tq \
+            "$GITHUB_WORKSPACE/output/RySound-Module-Gen2-test.zip"
 
-          echo "PACKAGE BUILD SUCCESSFUL"
+          echo "FLASHABLE MODULE PACKAGE SUCCESSFUL"
+
+      - name: Verify final artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$GITHUB_WORKSPACE/output"
+
+          test -s RySound.apk
+          test -s RySound-Module-Gen2-test.zip
+          test -s libsounduniversal-arm64.so
+          test -s libsounduniversal-armv7.so
+          test -s BUILD-INFO.txt
+
+          sha256sum -c APK-SHA256SUMS
+          sha256sum -c MODULE-SHA256SUMS
+
+          echo "ALL BUILD ARTIFACTS VERIFIED"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: RySound-Build-Test
+          name: RySound-Gen2-Build-Test
           path: output/*
           if-no-files-found: error
           retention-days: 14
-          
