@@ -22,24 +22,19 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Verify source archive
-        shell: bash
         run: |
           set -euo pipefail
           test -s RySound_NativeApp_Project_v2.0.3.zip
           unzip -tq RySound_NativeApp_Project_v2.0.3.zip
 
-      - name: Extract source and locate project
-        shell: bash
+      - name: Extract source
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/work"
           unzip -q RySound_NativeApp_Project_v2.0.3.zip -d "$GITHUB_WORKSPACE/work"
 
           PACKAGE_SCRIPT="$(find "$GITHUB_WORKSPACE/work" -type f -name package_flashable.sh -print -quit)"
-          if [ -z "$PACKAGE_SCRIPT" ]; then
-            echo "::error::package_flashable.sh was not found"
-            exit 1
-          fi
+          test -n "$PACKAGE_SCRIPT"
 
           PROJECT_DIR="$(dirname "$PACKAGE_SCRIPT")"
           test -f "$PROJECT_DIR/app/build.gradle"
@@ -47,7 +42,7 @@ jobs:
 
           echo "RYSOUND_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Set up Java 17
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -56,21 +51,24 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK packages
+      - name: Install Android SDK
         shell: bash
         run: |
           set -euo pipefail
           sdkmanager --install \
             "platforms;android-35" \
             "build-tools;35.0.0"
-          yes | sdkmanager --licenses >/dev/null
+
+          set +o pipefail
+          yes | sdkmanager --licenses
+          set -o pipefail
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build native Android app
+      - name: Build RySound APK
         shell: bash
         run: |
           set -euo pipefail
@@ -79,7 +77,7 @@ jobs:
           test -s app/RySound.apk
           test -s app/app.prop
 
-      - name: Package flashable root module
+      - name: Package RySound module
         shell: bash
         run: |
           set -euo pipefail
