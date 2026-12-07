@@ -1,5 +1,4 @@
 
-
 name: Build RySound Android App and Module
 
 on:
@@ -14,24 +13,39 @@ permissions:
 
 jobs:
   build:
+    name: Build APK and flashable module
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Verify source archive
+        shell: bash
         run: |
+          set -euo pipefail
           test -s RySound_NativeApp_Project_v2.0.3.zip
-          unzip -t RySound_NativeApp_Project_v2.0.3.zip
+          unzip -tq RySound_NativeApp_Project_v2.0.3.zip
 
-      - name: Extract RySound source
+      - name: Extract source and locate project
+        shell: bash
         run: |
-          mkdir -p work
-          unzip -q RySound_NativeApp_Project_v2.0.3.zip -d work
-          test -f work/rysound_build_work/app/build.gradle
-          test -f work/rysound_build_work/package_flashable.sh
-          test -f work/rysound_build_work/native_effect/build_android.sh
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/work"
+          unzip -q RySound_NativeApp_Project_v2.0.3.zip -d "$GITHUB_WORKSPACE/work"
+
+          PACKAGE_SCRIPT="$(find "$GITHUB_WORKSPACE/work" -type f -name package_flashable.sh -print -quit)"
+          if [ -z "$PACKAGE_SCRIPT" ]; then
+            echo "::error::package_flashable.sh was not found"
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$PACKAGE_SCRIPT")"
+          test -f "$PROJECT_DIR/app/build.gradle"
+          test -f "$PROJECT_DIR/build_native_app.sh"
+
+          echo "RYSOUND_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -40,53 +54,49 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK and NDK
+      - name: Install Android SDK packages
+        shell: bash
         run: |
-          sdkmanager \
-            'platforms;android-35' \
-            'build-tools;35.0.0' \
-            'ndk;27.2.12479018' \
-            'cmake;3.22.1'
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          set -euo pipefail
+          sdkmanager --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+          yes | sdkmanager --licenses >/dev/null
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
-      - name: Build native DSP libraries
-        working-directory: work/rysound_build_work
+      - name: Build native Android app
+        shell: bash
         run: |
-          bash native_effect/build_android.sh
-          test -s native_effect/build/libsounduniversal.so
-          test -s native_effect/build/libsounduniversal_arm.so
-          grep -q 'RYSOUND_ENGINE_GEN=2' native_effect/build/libsounduniversal.so
-          grep -q 'RYSOUND_ENGINE_GEN=2' native_effect/build/libsounduniversal_arm.so
-
-      - name: Build Android APK
-        working-directory: work/rysound_build_work/app
-        run: |
-          gradle --no-daemon assembleDebug
-          test -s build/outputs/apk/debug/app-debug.apk
-
-      - name: Prepare APK for module
-        working-directory: work/rysound_build_work
-        run: |
+          set -euo pipefail
+          cd "$RYSOUND_PROJECT_DIR"
           bash build_native_app.sh
           test -s app/RySound.apk
           test -s app/app.prop
-          mkdir -p output
-          cp app/RySound.apk output/RySound.apk
-          sha256sum app/RySound.apk > output/APK-SHA256SUMS
 
-      - name: Package flashable ZIP
-        working-directory: work/rysound_build_work
+      - name: Package flashable root module
+        shell: bash
         run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          cd "$RYSOUND_PROJECT_DIR"
+
           bash package_flashable.sh "$GITHUB_WORKSPACE/output/RySound-Module-test.zip"
-          test -s "$GITHUB_WORKSPACE/output/RySound-Module-test.zip"
+
+          cp app/RySound.apk "$GITHUB_WORKSPACE/output/RySound.apk"
+          cp app/app.prop "$GITHUB_WORKSPACE/output/app.prop"
+
+          sha256sum "$GITHUB_WORKSPACE/output/RySound.apk" > "$GITHUB_WORKSPACE/output/APK-SHA256SUMS"
           sha256sum "$GITHUB_WORKSPACE/output/RySound-Module-test.zip" > "$GITHUB_WORKSPACE/output/MODULE-SHA256SUMS"
 
-      - name: Upload APK and module
+          unzip -tq "$GITHUB_WORKSPACE/output/RySound-Module-test.zip"
+
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: RySound-Build-Test
