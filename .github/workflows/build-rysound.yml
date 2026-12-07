@@ -32,6 +32,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           mkdir -p "$GITHUB_WORKSPACE/work"
 
           unzip -q RySound_NativeApp_Project_v2.0.3.zip \
@@ -109,7 +110,7 @@ jobs:
           test -s "$RYSOUND_PROJECT_DIR/app/RySound.apk"
           test -s "$RYSOUND_PROJECT_DIR/app/app.prop"
 
-          echo "APK BUILD SUCCESSFUL: $APK_PATH"
+          echo "APK BUILD SUCCESSFUL"
 
       - name: Package RySound module
         shell: bash
@@ -120,19 +121,32 @@ jobs:
 
           cd "$RYSOUND_PROJECT_DIR"
 
+          # Keep the APK and metadata, remove temporary build files.
+          test -s app/RySound.apk
+          test -s app/app.prop
+
+          rm -rf app/build app/.gradle
+
+          # Create flashable ZIP.
           bash package_flashable.sh \
             "$GITHUB_WORKSPACE/output/RySound-Module-test.zip"
 
+          # Copy standalone APK and metadata.
           cp app/RySound.apk "$GITHUB_WORKSPACE/output/RySound.apk"
           cp app/app.prop "$GITHUB_WORKSPACE/output/app.prop"
 
+          # Generate SHA256 checksums.
           sha256sum "$GITHUB_WORKSPACE/output/RySound.apk" \
             > "$GITHUB_WORKSPACE/output/APK-SHA256SUMS"
 
           sha256sum "$GITHUB_WORKSPACE/output/RySound-Module-test.zip" \
             > "$GITHUB_WORKSPACE/output/MODULE-SHA256SUMS"
 
+          # Verify generated files.
           unzip -tq "$GITHUB_WORKSPACE/output/RySound-Module-test.zip"
+
+          test -s "$GITHUB_WORKSPACE/output/RySound.apk"
+          test -s "$GITHUB_WORKSPACE/output/RySound-Module-test.zip"
 
           echo "PACKAGE BUILD SUCCESSFUL"
 
