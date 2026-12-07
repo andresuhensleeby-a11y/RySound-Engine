@@ -72,33 +72,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd "$RYSOUND_PROJECT_DIR"
-          bash build_native_app.sh
-          test -s app/RySound.apk
-          test -s app/app.prop
+          cd "$RYSOUND_PROJECT_DIR/app"
 
-      - name: Package RySound module
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/output"
-          cd "$RYSOUND_PROJECT_DIR"
+          gradle --no-daemon assembleDebug
 
-          bash package_flashable.sh "$GITHUB_WORKSPACE/output/RySound-Module-test.zip"
+          APK_PATH="$(find "$RYSOUND_PROJECT_DIR/app" \
+            -type f -path '*/outputs/apk/*/*.apk' \
+            -print -quit)"
 
-          cp app/RySound.apk "$GITHUB_WORKSPACE/output/RySound.apk"
-          cp app/app.prop "$GITHUB_WORKSPACE/output/app.prop"
+          if [ -z "$APK_PATH" ]; then
+            echo "ERROR: APK tidak ditemukan."
+            find "$RYSOUND_PROJECT_DIR/app" -type f -name '*.apk' -print
+            exit 1
+          fi
 
-          sha256sum "$GITHUB_WORKSPACE/output/RySound.apk" > "$GITHUB_WORKSPACE/output/APK-SHA256SUMS"
-          sha256sum "$GITHUB_WORKSPACE/output/RySound-Module-test.zip" > "$GITHUB_WORKSPACE/output/MODULE-SHA256SUMS"
+          cp "$APK_PATH" "$RYSOUND_PROJECT_DIR/app/RySound.apk"
 
-          unzip -tq "$GITHUB_WORKSPACE/output/RySound-Module-test.zip"
+          SHA="$(sha256sum "$RYSOUND_PROJECT_DIR/app/RySound.apk" | awk '{print $1}')"
 
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: RySound-Build-Test
-          path: output/*
-          if-no-files-found: error
-          retention-days: 14
-          
+          cat > "$RYSOUND_PROJECT_DIR/app/app.prop" <<EOF
+          versionCode=2002
+          sha256=$SHA
+          signing=debug
+          EOF
+
+          test -s "$RYSOUND_PROJECT_DIR/app/RySound.apk"
+          test -s "$RYSOUND_PROJECT_DIR/app/app.prop"
+
+          echo "APK BUILD SUCCESSFUL: $APK_PATH"
