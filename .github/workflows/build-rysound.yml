@@ -1,1 +1,96 @@
 
+
+name: Build RySound Android App and Module
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'RySound_NativeApp_Project_v2.0.3.zip'
+      - '.github/workflows/build-rysound.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify source archive
+        run: |
+          test -s RySound_NativeApp_Project_v2.0.3.zip
+          unzip -t RySound_NativeApp_Project_v2.0.3.zip
+
+      - name: Extract RySound source
+        run: |
+          mkdir -p work
+          unzip -q RySound_NativeApp_Project_v2.0.3.zip -d work
+          test -f work/rysound_build_work/app/build.gradle
+          test -f work/rysound_build_work/package_flashable.sh
+          test -f work/rysound_build_work/native_effect/build_android.sh
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK and NDK
+        run: |
+          sdkmanager \
+            'platforms;android-35' \
+            'build-tools;35.0.0' \
+            'ndk;27.2.12479018' \
+            'cmake;3.22.1'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build native DSP libraries
+        working-directory: work/rysound_build_work
+        run: |
+          bash native_effect/build_android.sh
+          test -s native_effect/build/libsounduniversal.so
+          test -s native_effect/build/libsounduniversal_arm.so
+          grep -q 'RYSOUND_ENGINE_GEN=2' native_effect/build/libsounduniversal.so
+          grep -q 'RYSOUND_ENGINE_GEN=2' native_effect/build/libsounduniversal_arm.so
+
+      - name: Build Android APK
+        working-directory: work/rysound_build_work/app
+        run: |
+          gradle --no-daemon assembleDebug
+          test -s build/outputs/apk/debug/app-debug.apk
+
+      - name: Prepare APK for module
+        working-directory: work/rysound_build_work
+        run: |
+          bash build_native_app.sh
+          test -s app/RySound.apk
+          test -s app/app.prop
+          mkdir -p output
+          cp app/RySound.apk output/RySound.apk
+          sha256sum app/RySound.apk > output/APK-SHA256SUMS
+
+      - name: Package flashable ZIP
+        working-directory: work/rysound_build_work
+        run: |
+          bash package_flashable.sh "$GITHUB_WORKSPACE/output/RySound-Module-test.zip"
+          test -s "$GITHUB_WORKSPACE/output/RySound-Module-test.zip"
+          sha256sum "$GITHUB_WORKSPACE/output/RySound-Module-test.zip" > "$GITHUB_WORKSPACE/output/MODULE-SHA256SUMS"
+
+      - name: Upload APK and module
+        uses: actions/upload-artifact@v4
+        with:
+          name: RySound-Build-Test
+          path: output/*
+          if-no-files-found: error
+          retention-days: 14
+          
