@@ -121,7 +121,15 @@ jobs:
           set -euo pipefail
           cd "$RYSOUND_PROJECT_DIR/app"
           gradle --no-daemon assembleRelease
-          test -s build/outputs/apk/release/app-release-unsigned.apk
+          echo "Isi build/outputs/apk/release:"
+          ls -la build/outputs/apk/release 2>/dev/null || echo "(folder tidak ada)"
+          UNSIGNED="$(find "$PWD/build/outputs/apk/release" -name '*.apk' -type f -print -quit 2>/dev/null || true)"
+          if [ -z "$UNSIGNED" ]; then
+            echo "ERROR: APK release tidak ditemukan di build/outputs/apk/release"
+            exit 1
+          fi
+          echo "UNSIGNED_APK=$UNSIGNED" >> "$GITHUB_ENV"
+          echo "APK release ditemukan: $UNSIGNED"
 
       - name: Align and sign with release key
         shell: bash
@@ -134,14 +142,14 @@ jobs:
           set -euo pipefail
           test -n "$KS_B64" -a -n "$KS_PASS" -a -n "$KEY_ALIAS" -a -n "$KEY_PASS" \
             || { echo "ERROR: release secrets belum diisi"; exit 1; }
+          test -s "$UNSIGNED_APK"
           BT="$ANDROID_HOME/build-tools/35.0.0"
           APP_DIR="$RYSOUND_PROJECT_DIR/app"
           KS="$RUNNER_TEMP/rysound-release.jks"
           printf '%s' "$KS_B64" | base64 -d > "$KS"
-          IN="$APP_DIR/build/outputs/apk/release/app-release-unsigned.apk"
           ALIGNED="$RUNNER_TEMP/aligned.apk"
           OUT="$APP_DIR/RySound.apk"
-          "$BT/zipalign" -f -p 4 "$IN" "$ALIGNED"
+          "$BT/zipalign" -f -p 4 "$UNSIGNED_APK" "$ALIGNED"
           RYSOUND_KS_PASS="$KS_PASS" RYSOUND_KEY_PASS="$KEY_PASS" \
           "$BT/apksigner" sign --ks "$KS" --ks-key-alias "$KEY_ALIAS" \
             --ks-pass env:RYSOUND_KS_PASS --key-pass env:RYSOUND_KEY_PASS \
