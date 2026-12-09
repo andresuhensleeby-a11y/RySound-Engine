@@ -39,7 +39,6 @@ jobs:
             PROJECT_DIR="$(find "$GITHUB_WORKSPACE/work" -type f -name package_flashable.sh -print -quit | xargs dirname)"
           else
             echo "ERROR: proyek tidak ditemukan di root repo."
-            echo "Commit file proyek atau ZIP RySound_NativeApp_Project_v2*.zip ke root repo."
             exit 1
           fi
           test -f "$PROJECT_DIR/app/build.gradle"
@@ -47,6 +46,15 @@ jobs:
           test -f "$PROJECT_DIR/native_effect/CMakeLists.txt"
           echo "RYSOUND_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Project directory: $PROJECT_DIR"
+
+      - name: Raise targetSdk to 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          GRADLE="$RYSOUND_PROJECT_DIR/app/build.gradle"
+          sed -i -E 's/targetSdk[[:space:]]+28/targetSdk 35/' "$GRADLE"
+          grep -q 'targetSdk 35' "$GRADLE"
+          echo "targetSdk diset ke 35"
 
       - name: Set up Java
         uses: actions/setup-java@v4
