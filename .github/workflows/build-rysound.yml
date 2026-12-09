@@ -1,10 +1,10 @@
-name: Build RySound Android App and Gen2 Module
+name: Build RySound Release (Gen2)
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - 'RySound_NativeApp_Project_v2.0.3.zip'
+      - 'RySound_NativeApp_Project_v2_0_3.zip'
       - '.github/workflows/build-rysound.yml'
 
 permissions:
@@ -12,27 +12,25 @@ permissions:
 
 jobs:
   build:
-    name: Build APK and Native DSP Gen2
+    name: Build, sign, and verify RySound
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # Fingerprint publik dari release key permanen (bukan rahasia). Build gagal bila tidak cocok.
+      EXPECTED_CERT_SHA256: 1da907fe3a468328683ced44266382f9759754afa7eecc5bec0e87865a7e56fb
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify source archive
+      - name: Verify and extract source archive
         shell: bash
         run: |
           set -euo pipefail
-          test -s RySound_NativeApp_Project_v2.0.3.zip
-          unzip -tq RySound_NativeApp_Project_v2.0.3.zip
-
-      - name: Extract source
-        shell: bash
-        run: |
-          set -euo pipefail
+          test -s RySound_NativeApp_Project_v2_0_3.zip
+          unzip -tq RySound_NativeApp_Project_v2_0_3.zip
           mkdir -p "$GITHUB_WORKSPACE/work"
-          unzip -q RySound_NativeApp_Project_v2.0.3.zip -d "$GITHUB_WORKSPACE/work"
+          unzip -q RySound_NativeApp_Project_v2_0_3.zip -d "$GITHUB_WORKSPACE/work"
           PROJECT_DIR="$(find "$GITHUB_WORKSPACE/work" -type f -name package_flashable.sh -print -quit | xargs dirname)"
           test -f "$PROJECT_DIR/app/build.gradle"
           test -f "$PROJECT_DIR/native_effect/build_android.sh"
@@ -80,7 +78,7 @@ jobs:
             -o "$RUNNER_TEMP/test_audio_effect_commands"
           "$RUNNER_TEMP/test_audio_effect_commands"
 
-      - name: Build Native DSP Engine Gen2
+      - name: Build native DSP engine (Gen2)
         shell: bash
         run: |
           set -euo pipefail
@@ -98,69 +96,61 @@ jobs:
           "$NDK_BIN/llvm-readelf" -h "$LIB32" | grep -q 'ARM'
           echo "NATIVE ENGINE GEN2 BUILD SUCCESSFUL"
 
-      - name: Build RySound Android APK
+      - name: Build unsigned release APK
         shell: bash
         run: |
           set -euo pipefail
-          APP_DIR="$RYSOUND_PROJECT_DIR/app"
-          cd "$APP_DIR"
-          gradle --no-daemon assembleDebug
-          APK_PATH="$(find "$APP_DIR" -type f -name '*.apk' -path '*/outputs/apk/*' -print -quit)"
-          if [ -z "$APK_PATH" ]; then
-            echo "ERROR: APK not found."
-            find "$APP_DIR" -type f -name '*.apk' -print
-            exit 1
-          fi
-          cp "$APK_PATH" "$APP_DIR/RySound-unsigned-debug.apk"
-          test -s "$APP_DIR/RySound-unsigned-debug.apk"
-          echo "APK BUILD SUCCESSFUL"
+          cd "$RYSOUND_PROJECT_DIR/app"
+          gradle --no-daemon assembleRelease
+          test -s build/outputs/apk/release/app-release-unsigned.apk
 
-      - name: Sign APK with permanent RySound release key
+      - name: Align and sign with release key
         shell: bash
         env:
-          RYSOUND_KEYSTORE_BASE64: ${{ secrets.RYSOUND_KEYSTORE_BASE64 }}
-          RYSOUND_KEYSTORE_PASSWORD: ${{ secrets.RYSOUND_KEYSTORE_PASSWORD }}
-          RYSOUND_KEY_ALIAS: ${{ secrets.RYSOUND_KEY_ALIAS }}
-          RYSOUND_KEY_PASSWORD: ${{ secrets.RYSOUND_KEY_PASSWORD }}
+          KS_B64: ${{ secrets.RYSOUND_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.RYSOUND_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RYSOUND_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RYSOUND_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          : "${RYSOUND_KEYSTORE_BASE64:?Missing RYSOUND_KEYSTORE_BASE64 repository secret}"
-          : "${RYSOUND_KEYSTORE_PASSWORD:?Missing RYSOUND_KEYSTORE_PASSWORD repository secret}"
-          : "${RYSOUND_KEY_ALIAS:?Missing RYSOUND_KEY_ALIAS repository secret}"
-          : "${RYSOUND_KEY_PASSWORD:?Missing RYSOUND_KEY_PASSWORD repository secret}"
-
+          test -n "$KS_B64" -a -n "$KS_PASS" -a -n "$KEY_ALIAS" -a -n "$KEY_PASS" \
+            || { echo "ERROR: release secrets belum diisi"; exit 1; }
+          BT="$ANDROID_HOME/build-tools/35.0.0"
           APP_DIR="$RYSOUND_PROJECT_DIR/app"
-          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
-          KEYSTORE="$RUNNER_TEMP/rysound-release.jks"
-          UNSIGNED_APK="$APP_DIR/RySound-unsigned-debug.apk"
-          ALIGNED_APK="$RUNNER_TEMP/RySound-aligned.apk"
-          SIGNED_APK="$APP_DIR/RySound.apk"
+          KS="$RUNNER_TEMP/rysound-release.jks"
+          printf '%s' "$KS_B64" | base64 -d > "$KS"
+          IN="$APP_DIR/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED="$RUNNER_TEMP/aligned.apk"
+          OUT="$APP_DIR/RySound.apk"
+          "$BT/zipalign" -f -p 4 "$IN" "$ALIGNED"
+          RYSOUND_KS_PASS="$KS_PASS" RYSOUND_KEY_PASS="$KEY_PASS" \
+          "$BT/apksigner" sign --ks "$KS" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:RYSOUND_KS_PASS --key-pass env:RYSOUND_KEY_PASS \
+            --out "$OUT" "$ALIGNED"
+          "$BT/apksigner" verify --print-certs "$OUT" > "$RUNNER_TEMP/certs.txt"
+          GOT=$(awk -F': ' '/Signer #1 certificate SHA-256 digest/ {print $2}' "$RUNNER_TEMP/certs.txt" | tr -d ' ')
+          if [ "$GOT" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "ERROR: sertifikat salah. dapat=$GOT harap=$EXPECTED_CERT_SHA256"
+            exit 1
+          fi
+          rm -f "$KS"
+          echo "SIGNED WITH EXPECTED RELEASE KEY"
 
-          printf '%s' "$RYSOUND_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
-          test -s "$KEYSTORE"
-          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
-          "$BUILD_TOOLS/apksigner" sign \
-            --ks "$KEYSTORE" \
-            --ks-key-alias "$RYSOUND_KEY_ALIAS" \
-            --ks-pass env:RYSOUND_KEYSTORE_PASSWORD \
-            --key-pass env:RYSOUND_KEY_PASSWORD \
-            --out "$SIGNED_APK" \
-            "$ALIGNED_APK"
-          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$SIGNED_APK"
-          APK_SHA="$(sha256sum "$SIGNED_APK" | awk '{print $1}')"
-          CERT_SHA="$("$BUILD_TOOLS/apksigner" verify --print-certs "$SIGNED_APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1)"
-          test -n "$CERT_SHA"
+      - name: Write app metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_DIR="$RYSOUND_PROJECT_DIR/app"
+          SHA="$(sha256sum "$APP_DIR/RySound.apk" | awk '{print $1}')"
           cat > "$APP_DIR/app.prop" <<EOF
           versionCode=2003
-          sha256=$APK_SHA
+          sha256=$SHA
           signing=rysound-release
-          certificateSha256=$CERT_SHA
+          certificateSha256=$EXPECTED_CERT_SHA256
           EOF
-          rm -f "$UNSIGNED_APK" "$KEYSTORE" "$ALIGNED_APK"
-          test -s "$SIGNED_APK"
-          echo "STABLE RYSOUND RELEASE SIGNING VERIFIED"
+          echo "APP METADATA WRITTEN"
 
-      - name: Verify app and module version metadata
+      - name: Verify version metadata
         shell: bash
         run: |
           set -euo pipefail
@@ -168,56 +158,33 @@ jobs:
           grep -q '^versionCode=2003$' app/app.prop
           grep -q '^versionCode=2003$' module.prop
           grep -q "versionCode 2003" app/build.gradle
-          grep -q '^signing=rysound-release$' app/app.prop
-          grep -q '^certificateSha256=' app/app.prop
-          echo "VERSION AND SIGNING METADATA CONSISTENT: 2003"
+          echo "VERSION METADATA CONSISTENT: 2003"
 
-      - name: Prepare clean module
+      - name: Prepare and package module
         shell: bash
         run: |
           set -euo pipefail
           cd "$RYSOUND_PROJECT_DIR"
-          test -s app/RySound.apk
-          test -s app/app.prop
-          test -s native_effect/build/libsounduniversal.so
-          test -s native_effect/build/libsounduniversal_arm.so
           rm -rf app/build app/.gradle
           rm -rf native_effect/build/cmake-arm64-v8a native_effect/build/cmake-armeabi-v7a
-          echo "MODULE INPUTS VERIFIED"
-
-      - name: Package flashable module
-        shell: bash
-        run: |
-          set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/output"
-          cd "$RYSOUND_PROJECT_DIR"
-          bash package_flashable.sh "$GITHUB_WORKSPACE/output/RySound-Gen2-Test.zip"
+          bash package_flashable.sh "$GITHUB_WORKSPACE/output/RySound-Gen2-Release.zip"
           cp app/RySound.apk "$GITHUB_WORKSPACE/output/"
           cp app/app.prop "$GITHUB_WORKSPACE/output/"
           cp native_effect/build/libsounduniversal.so "$GITHUB_WORKSPACE/output/libsounduniversal-arm64.so"
           cp native_effect/build/libsounduniversal_arm.so "$GITHUB_WORKSPACE/output/libsounduniversal-armv7.so"
-          sha256sum "$GITHUB_WORKSPACE/output/RySound.apk" > "$GITHUB_WORKSPACE/output/APK-SHA256SUMS"
-          sha256sum "$GITHUB_WORKSPACE/output/RySound-Gen2-Test.zip" > "$GITHUB_WORKSPACE/output/MODULE-SHA256SUMS"
-          unzip -tq "$GITHUB_WORKSPACE/output/RySound-Gen2-Test.zip"
-          echo "MODULE PACKAGE SUCCESSFUL"
-
-      - name: Verify artifacts
-        shell: bash
-        run: |
-          set -euo pipefail
           cd "$GITHUB_WORKSPACE/output"
-          test -s RySound.apk
-          test -s RySound-Gen2-Test.zip
-          test -s libsounduniversal-arm64.so
-          test -s libsounduniversal-armv7.so
+          sha256sum RySound.apk > APK-SHA256SUMS
+          sha256sum RySound-Gen2-Release.zip > MODULE-SHA256SUMS
           sha256sum -c APK-SHA256SUMS
           sha256sum -c MODULE-SHA256SUMS
-          echo "ALL ARTIFACTS VERIFIED"
+          unzip -tq RySound-Gen2-Release.zip
+          echo "MODULE PACKAGE VERIFIED"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: RySound-Gen2-Build-Test
+          name: RySound-Gen2-Release-Test
           path: output/*
           if-no-files-found: error
           retention-days: 14
