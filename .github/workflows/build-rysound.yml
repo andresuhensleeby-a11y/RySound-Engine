@@ -1,4 +1,3 @@
-
 name: Build RySound Android App and Gen2 Module
 
 on:
@@ -106,23 +105,60 @@ jobs:
           APP_DIR="$RYSOUND_PROJECT_DIR/app"
           cd "$APP_DIR"
           gradle --no-daemon assembleDebug
-          echo "Searching for generated APK..."
           APK_PATH="$(find "$APP_DIR" -type f -name '*.apk' -path '*/outputs/apk/*' -print -quit)"
           if [ -z "$APK_PATH" ]; then
             echo "ERROR: APK not found."
             find "$APP_DIR" -type f -name '*.apk' -print
             exit 1
           fi
-          cp "$APK_PATH" "$APP_DIR/RySound.apk"
-          SHA="$(sha256sum "$APP_DIR/RySound.apk" | awk '{print $1}')"
+          cp "$APK_PATH" "$APP_DIR/RySound-unsigned-debug.apk"
+          test -s "$APP_DIR/RySound-unsigned-debug.apk"
+          echo "APK BUILD SUCCESSFUL"
+
+      - name: Sign APK with permanent RySound release key
+        shell: bash
+        env:
+          RYSOUND_KEYSTORE_BASE64: ${{ secrets.RYSOUND_KEYSTORE_BASE64 }}
+          RYSOUND_KEYSTORE_PASSWORD: ${{ secrets.RYSOUND_KEYSTORE_PASSWORD }}
+          RYSOUND_KEY_ALIAS: ${{ secrets.RYSOUND_KEY_ALIAS }}
+          RYSOUND_KEY_PASSWORD: ${{ secrets.RYSOUND_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${RYSOUND_KEYSTORE_BASE64:?Missing RYSOUND_KEYSTORE_BASE64 repository secret}"
+          : "${RYSOUND_KEYSTORE_PASSWORD:?Missing RYSOUND_KEYSTORE_PASSWORD repository secret}"
+          : "${RYSOUND_KEY_ALIAS:?Missing RYSOUND_KEY_ALIAS repository secret}"
+          : "${RYSOUND_KEY_PASSWORD:?Missing RYSOUND_KEY_PASSWORD repository secret}"
+
+          APP_DIR="$RYSOUND_PROJECT_DIR/app"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          KEYSTORE="$RUNNER_TEMP/rysound-release.jks"
+          UNSIGNED_APK="$APP_DIR/RySound-unsigned-debug.apk"
+          ALIGNED_APK="$RUNNER_TEMP/RySound-aligned.apk"
+          SIGNED_APK="$APP_DIR/RySound.apk"
+
+          printf '%s' "$RYSOUND_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          test -s "$KEYSTORE"
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias "$RYSOUND_KEY_ALIAS" \
+            --ks-pass env:RYSOUND_KEYSTORE_PASSWORD \
+            --key-pass env:RYSOUND_KEY_PASSWORD \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$SIGNED_APK"
+          APK_SHA="$(sha256sum "$SIGNED_APK" | awk '{print $1}')"
+          CERT_SHA="$("$BUILD_TOOLS/apksigner" verify --print-certs "$SIGNED_APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1)"
+          test -n "$CERT_SHA"
           cat > "$APP_DIR/app.prop" <<EOF
           versionCode=2003
-          sha256=$SHA
-          signing=debug
+          sha256=$APK_SHA
+          signing=rysound-release
+          certificateSha256=$CERT_SHA
           EOF
-          test -s "$APP_DIR/RySound.apk"
-          test -s "$APP_DIR/app.prop"
-          echo "APK BUILD SUCCESSFUL: $APK_PATH"
+          rm -f "$UNSIGNED_APK" "$KEYSTORE" "$ALIGNED_APK"
+          test -s "$SIGNED_APK"
+          echo "STABLE RYSOUND RELEASE SIGNING VERIFIED"
 
       - name: Verify app and module version metadata
         shell: bash
@@ -132,7 +168,9 @@ jobs:
           grep -q '^versionCode=2003$' app/app.prop
           grep -q '^versionCode=2003$' module.prop
           grep -q "versionCode 2003" app/build.gradle
-          echo "VERSION METADATA CONSISTENT: 2003"
+          grep -q '^signing=rysound-release$' app/app.prop
+          grep -q '^certificateSha256=' app/app.prop
+          echo "VERSION AND SIGNING METADATA CONSISTENT: 2003"
 
       - name: Prepare clean module
         shell: bash
