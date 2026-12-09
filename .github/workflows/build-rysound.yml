@@ -16,26 +16,35 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      # Fingerprint publik dari release key permanen (bukan rahasia). Build gagal bila tidak cocok.
       EXPECTED_CERT_SHA256: 1da907fe3a468328683ced44266382f9759754afa7eecc5bec0e87865a7e56fb
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify and extract source archive
+      - name: Locate project source
         shell: bash
         run: |
           set -euo pipefail
-          test -s RySound_NativeApp_Project_v2_0_3.zip
-          unzip -tq RySound_NativeApp_Project_v2_0_3.zip
-          mkdir -p "$GITHUB_WORKSPACE/work"
-          unzip -q RySound_NativeApp_Project_v2_0_3.zip -d "$GITHUB_WORKSPACE/work"
-          PROJECT_DIR="$(find "$GITHUB_WORKSPACE/work" -type f -name package_flashable.sh -print -quit | xargs dirname)"
+          echo "Isi root repo:"
+          ls -la
+          if [ -f package_flashable.sh ] && [ -f app/build.gradle ]; then
+            PROJECT_DIR="$GITHUB_WORKSPACE"
+          elif [ -f RySound_NativeApp_Project_v2_0_3.zip ]; then
+            unzip -tq RySound_NativeApp_Project_v2_0_3.zip
+            mkdir -p "$GITHUB_WORKSPACE/work"
+            unzip -q RySound_NativeApp_Project_v2_0_3.zip -d "$GITHUB_WORKSPACE/work"
+            PROJECT_DIR="$(find "$GITHUB_WORKSPACE/work" -type f -name package_flashable.sh -print -quit | xargs dirname)"
+          else
+            echo "ERROR: proyek tidak ditemukan di root repo."
+            echo "Commit file proyek (package_flashable.sh, app/, native_effect/) atau ZIP RySound_NativeApp_Project_v2_0_3.zip ke root repo."
+            exit 1
+          fi
           test -f "$PROJECT_DIR/app/build.gradle"
           test -f "$PROJECT_DIR/native_effect/build_android.sh"
           test -f "$PROJECT_DIR/native_effect/CMakeLists.txt"
           echo "RYSOUND_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project directory: $PROJECT_DIR"
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -188,4 +197,3 @@ jobs:
           path: output/*
           if-no-files-found: error
           retention-days: 14
-          
